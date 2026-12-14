@@ -77,7 +77,7 @@ features = ["env-filter"]
 optional = true
 
 [dependencies.nix]
-version  = "0.31.3"
+version  = "0.32.0"
 features = ["user", "fs", "process"]
 optional = true
 
