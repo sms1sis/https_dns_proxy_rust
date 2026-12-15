@@ -3,7 +3,17 @@ set -e
 
 # ── NDK setup ─────────────────────────────────────────────────────────────────
 if [ -z "$ANDROID_NDK_HOME" ]; then
-    export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/29.0.14206865
+    SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
+    # Pick the newest installed NDK.
+    NDK_VERSION=$(ls "$SDK/ndk" 2>/dev/null | sort -V | tail -1)
+    if [ -n "$NDK_VERSION" ]; then
+        export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
+    fi
+fi
+
+if [ ! -d "$ANDROID_NDK_HOME" ]; then
+    echo "ERROR: NDK not found. Set ANDROID_NDK_HOME to your NDK directory." >&2
+    exit 1
 fi
 
 TOOLCHAIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
