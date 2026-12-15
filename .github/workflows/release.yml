@@ -92,7 +92,7 @@ jobs:
           SafeDNS-DoH-armv8a-v${{ steps.version.outputs.version }}-${{ steps.date.outputs.date }}.apk
 
     - name: Upload Artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: SafeDNS-Release-APK
         path: SafeDNS-DoH-armv8a-v${{ steps.version.outputs.version }}-${{ steps.date.outputs.date }}.apk
