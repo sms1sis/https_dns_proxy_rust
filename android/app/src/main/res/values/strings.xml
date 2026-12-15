@@ -19,6 +19,12 @@
     <string name="unprotected">UNPROTECTED</string>
     <string name="tap_to_disconnect">TAP SHIELD TO DISCONNECT</string>
     <string name="tap_to_connect">TAP SHIELD TO CONNECT</string>
+    <string name="pause_log_capture">Pause log capture</string>
+    <string name="resume_log_capture">Resume log capture</string>
+    <string name="log_capture_off">Log capture is off</string>
+    <string name="pause_stats">Pause statistics</string>
+    <string name="resume_stats">Resume statistics</string>
+    <string name="stats_paused">Updates paused</string>
 
     <!-- Logs -->
     <string name="network_activity">Network Activity</string>

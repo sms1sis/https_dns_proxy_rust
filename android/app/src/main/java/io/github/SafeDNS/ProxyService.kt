@@ -11,6 +11,8 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -34,6 +36,13 @@ class ProxyService : VpnService() {
     private var dnsReaderJob: Job? = null
     
     private var currentHeartbeatDomain: String? = null
+
+    // Serialises every stop → wait → start sequence of the Rust backend so two
+    // restarts (initial start, network change, config change) can never overlap.
+    private val backendLock = Mutex()
+    // Last default network seen by the callback, used to ignore the immediate
+    // callback that registerDefaultNetworkCallback() fires for the current network.
+    @Volatile private var lastDefaultNetwork: android.net.Network? = null
     
     // Active configuration tracking
     private var runningPort: Int = 0
@@ -70,6 +79,28 @@ class ProxyService : VpnService() {
         external fun clearCache()
         @JvmStatic
         external fun clearLogs()
+
+        // Capture switches for the Network Activity / Traffic Statistics screens.
+        // Kept here (not in Compose state) so they survive activity recreation.
+        @Volatile var logCaptureEnabled = true
+            private set
+        @Volatile var statsCaptureEnabled = true
+            private set
+
+        @JvmStatic
+        external fun nativeSetLogCapture(enabled: Boolean)
+        @JvmStatic
+        external fun nativeSetStatsCapture(enabled: Boolean)
+
+        fun setLogCapture(enabled: Boolean) {
+            logCaptureEnabled = enabled
+            nativeSetLogCapture(enabled)
+        }
+
+        fun setStatsCapture(enabled: Boolean) {
+            statsCaptureEnabled = enabled
+            nativeSetStatsCapture(enabled)
+        }
         /// Returns true while run_proxy is executing on the Rust side.
         /// Use this to wait for a clean shutdown before calling startProxy() again.
         @JvmStatic
@@ -110,22 +141,31 @@ class ProxyService : VpnService() {
     private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
             super.onAvailable(network)
-            if (BuildConfig.DEBUG) Log.d(TAG, "Network available — triggering bootstrap refresh")
+            val previous = lastDefaultNetwork
+            lastDefaultNetwork = network
+            // registerDefaultNetworkCallback() immediately reports the network that is
+            // already the default. That is not a network change; acting on it restarted
+            // the backend while the initial start was still in flight.
+            if (previous == null || previous == network) return
+
+            if (BuildConfig.DEBUG) Log.d(TAG, "Default network changed — triggering bootstrap refresh")
             // When the network changes (WiFi → mobile, reconnect after drop),
             // restart the Rust backend so it re-resolves the DoH resolver's IPs.
             // Only do this if the VPN is already running to avoid a startup race.
             if (isVpnActive) {
                 serviceScope.launch {
-                    stopProxy()
-                    var waited = 0
-                    while (isProxyRunning() && waited < 3000) {
-                        delay(100); waited += 100
+                    backendLock.withLock {
+                        stopProxy()
+                        var waited = 0
+                        while (isProxyRunning() && waited < 3000) {
+                            delay(100); waited += 100
+                        }
+                        startProxy(
+                            "127.0.0.1", runningPort, runningUrl, runningBootstrap,
+                            runningAllowIpv6, runningCacheTtl, runningTcpLimit,
+                            runningPollInterval, runningHttp3, "every1dns.net"
+                        )
                     }
-                    startProxy(
-                        "127.0.0.1", runningPort, runningUrl, runningBootstrap,
-                        runningAllowIpv6, runningCacheTtl, runningTcpLimit,
-                        runningPollInterval, runningHttp3, "every1dns.net"
-                    )
                     if (BuildConfig.DEBUG) Log.d(TAG, "Backend restarted after network change")
                 }
             }
@@ -198,8 +238,6 @@ class ProxyService : VpnService() {
             
             if (configChanged) {
                 if (BuildConfig.DEBUG) Log.d(TAG, "Dynamic config change detected. Restarting backend...")
-                stopProxy()
-                
                 runningPort = listenPort
                 runningUrl = resolverUrl
                 runningBootstrap = bootstrapDns
@@ -212,18 +250,21 @@ class ProxyService : VpnService() {
                 runningExcludedApps = excludedApps
                 
                 serviceScope.launch {
-                    // Poll until the old run_proxy has fully released the port
-                    // (or give up after 3 s). A fixed 1 s delay was not reliable
-                    // on slower devices and caused port-already-in-use crashes.
-                    var waited = 0
-                    while (isProxyRunning() && waited < 3000) {
-                        delay(100)
-                        waited += 100
+                    backendLock.withLock {
+                        stopProxy()
+                        // Poll until the old run_proxy has fully released the port
+                        // (or give up after 3 s). A fixed 1 s delay was not reliable
+                        // on slower devices and caused port-already-in-use crashes.
+                        var waited = 0
+                        while (isProxyRunning() && waited < 3000) {
+                            delay(100)
+                            waited += 100
+                        }
+                        if (BuildConfig.DEBUG) Log.d(TAG, "Initializing Rust proxy on 127.0.0.1:$listenPort (waited ${waited}ms for shutdown)")
+                        val res = startProxy("127.0.0.1", listenPort, resolverUrl, bootstrapDns, allowIpv6, cacheTtl, tcpLimit, pollInterval, useHttp3, "every1dns.net")
+                        if (BuildConfig.DEBUG) Log.d(TAG, "Backend proxy initialized (result: $res)")
                     }
-                    if (BuildConfig.DEBUG) Log.d(TAG, "Initializing Rust proxy on 127.0.0.1:$listenPort (waited ${waited}ms for shutdown)")
-                    val res = startProxy("127.0.0.1", listenPort, resolverUrl, bootstrapDns, allowIpv6, cacheTtl, tcpLimit, pollInterval, useHttp3, "every1dns.net")
-                    if (BuildConfig.DEBUG) Log.d(TAG, "Backend proxy initialized (result: $res)")
-                    
+
                     if (heartbeatEnabled) {
                         if (BuildConfig.DEBUG) Log.d(TAG, "Triggering post-restart heartbeat")
                         startHeartbeat(heartbeatDomain, listenPort, heartbeatInterval)
@@ -253,8 +294,14 @@ class ProxyService : VpnService() {
         runningExcludedApps = excludedApps
 
         serviceScope.launch {
-            if (BuildConfig.DEBUG) Log.d(TAG, "Starting Rust proxy on 127.0.0.1:$listenPort")
-            startProxy("127.0.0.1", listenPort, resolverUrl, bootstrapDns, allowIpv6, cacheTtl, tcpLimit, pollInterval, useHttp3, "every1dns.net")        }
+            backendLock.withLock {
+                if (BuildConfig.DEBUG) Log.d(TAG, "Starting Rust proxy on 127.0.0.1:$listenPort")
+                // Statistics are process-wide in the native library and survive backend
+                // restarts; a fresh VPN session starts counting from zero.
+                clearStats()
+                startProxy("127.0.0.1", listenPort, resolverUrl, bootstrapDns, allowIpv6, cacheTtl, tcpLimit, pollInterval, useHttp3, "every1dns.net")
+            }
+        }
 
         try {
             val builder = Builder()

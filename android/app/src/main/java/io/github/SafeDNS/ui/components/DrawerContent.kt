@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -49,7 +50,8 @@ fun DrawerContent(
     onRequestBatteryOptimization: () -> Unit,
     onAppExclusionClick: () -> Unit,
     onAboutClick: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    textInputEnabled: Boolean = true
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -168,7 +170,7 @@ fun DrawerContent(
         OutlinedTextField(
             value = cacheTtl,
             onValueChange = onCacheTtlChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusProperties { canFocus = textInputEnabled },
             shape = RoundedCornerShape(16.dp),
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -186,7 +188,7 @@ fun DrawerContent(
         OutlinedTextField(
             value = tcpLimit,
             onValueChange = onTcpLimitChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusProperties { canFocus = textInputEnabled },
             shape = RoundedCornerShape(16.dp),
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -204,7 +206,7 @@ fun DrawerContent(
         OutlinedTextField(
             value = pollInterval,
             onValueChange = onPollIntervalChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusProperties { canFocus = textInputEnabled },
             shape = RoundedCornerShape(16.dp),
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -232,7 +234,7 @@ fun DrawerContent(
                 value = heartbeatDomain,
                 onValueChange = onHeartbeatDomainChange,
                 label = { Text(stringResource(R.string.ping_domain)) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusProperties { canFocus = textInputEnabled },
                 shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -247,7 +249,7 @@ fun DrawerContent(
                 value = heartbeatInterval,
                 onValueChange = onHeartbeatIntervalChange,
                 label = { Text(stringResource(R.string.interval_sec)) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusProperties { canFocus = textInputEnabled },
                 shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(

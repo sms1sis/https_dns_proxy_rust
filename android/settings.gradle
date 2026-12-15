@@ -1,5 +1,3 @@
-import groovy.json.JsonSlurper
-
 pluginManagement {
     repositories {
         google()
@@ -8,50 +6,23 @@ pluginManagement {
     }
 }
 
-// Locates the rustls-platform-verifier AAR embedded in the Cargo registry.
-// Must use --manifest-path so cargo knows where to look regardless of CWD.
-// settings.gradle lives at android/settings.gradle, so rootDir.parent = repo root.
-def getRustlsPlatformVerifierPath() {
-    def cargoToml = new File(rootDir.parentFile, "Cargo.toml").absolutePath
-
-    try {
-        def cmd = ["cargo", "metadata",
-                   "--format-version", "1",
-                   "--features", "jni",
-                   "--filter-platform", "aarch64-linux-android",
-                   "--manifest-path", cargoToml]
-
-        def process = cmd.execute()
-        def stdout = new StringBuffer()
-        def stderr = new StringBuffer()
-        process.waitForProcessOutput(stdout, stderr)
-
-        if (process.exitValue() != 0) {
-            throw new GradleException("cargo metadata failed:\n${stderr}")
-        }
-
-        def json = new JsonSlurper().parseText(stdout.toString())
-        def pkg = json.packages.find { it.name == "rustls-platform-verifier-android" }
-        if (!pkg) {
-            throw new GradleException(
-                "rustls-platform-verifier-android not found in cargo metadata.\n" +
-                "Run: cargo fetch --target aarch64-linux-android\n" +
-                "from: ${rootDir.parentFile.absolutePath}"
-            )
-        }
-
-        def mavenDir = new File(file(pkg.manifest_path).parentFile, "maven")
-        if (!mavenDir.exists()) {
-            throw new GradleException("Maven dir not found at: ${mavenDir.absolutePath}")
-        }
-        return mavenDir.absolutePath
-
-    } catch (GradleException e) {
-        throw e
-    } catch (Exception e) {
-        throw new GradleException("Failed to resolve rustls-platform-verifier: ${e.message}", e)
+// rustls-platform-verifier-android >= 0.2 no longer bundles the Maven repo in the
+// crate; the Kotlin component is published on GitHub. Its version must match the
+// crate version pinned in Cargo.lock. Reading the lockfile (instead of running
+// `cargo metadata`) also keeps the Gradle configuration cache working.
+def getRustlsPlatformVerifierVersion() {
+    def lockFile = new File(rootDir.parentFile, "Cargo.lock")
+    def lines = lockFile.readLines()
+    def idx = lines.findIndexOf { it.trim() == 'name = "rustls-platform-verifier-android"' }
+    def version = idx < 0 ? null : lines.drop(idx + 1)
+        .find { it.stripLeading().startsWith("version = ") }
+        ?.find(/"([^"]*)"/) { match, v -> v }
+    if (!version) {
+        throw new GradleException("rustls-platform-verifier-android not found in ${lockFile}")
     }
+    return version
 }
+gradle.ext.rustlsPlatformVerifierVersion = getRustlsPlatformVerifierVersion()
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
@@ -59,7 +30,7 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven {
-            url = getRustlsPlatformVerifierPath()
+            url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
         }
     }
 }

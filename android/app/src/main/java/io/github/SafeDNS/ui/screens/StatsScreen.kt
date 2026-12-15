@@ -21,9 +21,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.SafeDNS.ProxyService
 import io.github.SafeDNS.R
+import io.github.SafeDNS.ui.components.PowerToggleButton
 
 @Composable
-fun StatsScreen(stats: IntArray) {
+fun StatsScreen(stats: IntArray, updatesOn: Boolean, onToggleUpdates: () -> Unit) {
     val context = LocalContext.current
     
     // Inbound
@@ -68,12 +69,22 @@ fun StatsScreen(stats: IntArray) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    stringResource(R.string.real_time_monitor),
+                    stringResource(if (updatesOn) R.string.real_time_monitor else R.string.stats_paused),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline
                 )
             }
             
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Statistics updating On/Off Button
+            PowerToggleButton(
+                isOn = updatesOn,
+                contentDescription = stringResource(
+                    if (updatesOn) R.string.pause_stats else R.string.resume_stats
+                ),
+                onToggle = onToggleUpdates
+            )
+
             Surface(
                 onClick = {
                     ProxyService.clearStats()
@@ -91,6 +102,7 @@ fun StatsScreen(stats: IntArray) {
                         tint = MaterialTheme.colorScheme.onErrorContainer
                     )
                 }
+            }
             }
         }
 

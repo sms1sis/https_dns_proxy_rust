@@ -26,10 +26,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.SafeDNS.ProxyService
 import io.github.SafeDNS.R
+import io.github.SafeDNS.ui.components.PowerToggleButton
 import kotlinx.coroutines.launch
 
 @Composable
-fun LogScreen(logs: Array<String>) {
+fun LogScreen(logs: Array<String>, captureOn: Boolean, onToggleCapture: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -47,9 +48,24 @@ fun LogScreen(logs: Array<String>) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(stringResource(R.string.network_activity), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            // weight(1f) lets the title wrap instead of squeezing the buttons on narrow screens
+            Text(
+                stringResource(R.string.network_activity),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Log capture On/Off Button
+                PowerToggleButton(
+                    isOn = captureOn,
+                    contentDescription = stringResource(
+                        if (captureOn) R.string.pause_log_capture else R.string.resume_log_capture
+                    ),
+                    onToggle = onToggleCapture
+                )
+
                 // Clear Logs Button
                 Surface(
                     onClick = { 
@@ -112,7 +128,10 @@ fun LogScreen(logs: Array<String>) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Default.CloudQueue, null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.outline)
                         Spacer(Modifier.height(12.dp))
-                        Text(stringResource(R.string.no_activity), color = MaterialTheme.colorScheme.outline)
+                        Text(
+                            stringResource(if (captureOn) R.string.no_activity else R.string.log_capture_off),
+                            color = MaterialTheme.colorScheme.outline
+                        )
                     }
                 }
             } else {

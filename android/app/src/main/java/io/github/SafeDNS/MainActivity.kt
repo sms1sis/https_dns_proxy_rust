@@ -35,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -130,6 +132,9 @@ class MainActivity : ComponentActivity() {
         var latency by remember { mutableStateOf(0) }
         var logs by remember { mutableStateOf(emptyArray<String>()) }
         var stats by remember { mutableStateOf(IntArray(10)) }
+        // Capture switches (owned by ProxyService so they survive activity recreation)
+        var logCaptureOn by remember { mutableStateOf(ProxyService.logCaptureEnabled) }
+        var statsCaptureOn by remember { mutableStateOf(ProxyService.statsCaptureEnabled) }
         var showAppSelection by remember { mutableStateOf(false) }
         var excludedApps by remember { mutableStateOf(prefs.getStringSet("excluded_apps", emptySet()) ?: emptySet()) }
         
@@ -173,6 +178,21 @@ class MainActivity : ComponentActivity() {
         
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         val scope = rememberCoroutineScope()
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        // Text fields in the drawer may only take focus once it is fully open;
+        // otherwise the first field grabs focus and pops up the keyboard.
+        var drawerInputReady by remember { mutableStateOf(false) }
+        LaunchedEffect(drawerState.currentValue) {
+            if (drawerState.currentValue == DrawerValue.Open) {
+                delay(300)
+                drawerInputReady = true
+            } else {
+                drawerInputReady = false
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
+        }
         var showAboutDialog by remember { mutableStateOf(false) }
         val uriHandler = LocalUriHandler.current
 
@@ -375,7 +395,8 @@ class MainActivity : ComponentActivity() {
                         onRequestBatteryOptimization = { requestBatteryOptimization() },
                         onAppExclusionClick = { showAppSelection = true },
                         onAboutClick = { showAboutDialog = true },
-                        onClose = { scope.launch { drawerState.close() } }
+                        onClose = { scope.launch { drawerState.close() } },
+                        textInputEnabled = drawerInputReady
                     )
                 }
             }
@@ -505,8 +526,22 @@ class MainActivity : ComponentActivity() {
                             onPortChange = { pendingListenPort = it },
                             onToggle = onToggle
                         )
-                        1 -> LogScreen(logs)
-                        2 -> StatsScreen(stats)
+                        1 -> LogScreen(
+                            logs = logs,
+                            captureOn = logCaptureOn,
+                            onToggleCapture = {
+                                logCaptureOn = !logCaptureOn
+                                ProxyService.setLogCapture(logCaptureOn)
+                            }
+                        )
+                        2 -> StatsScreen(
+                            stats = stats,
+                            updatesOn = statsCaptureOn,
+                            onToggleUpdates = {
+                                statsCaptureOn = !statsCaptureOn
+                                ProxyService.setStatsCapture(statsCaptureOn)
+                            }
+                        )
                     }
                 }
             }

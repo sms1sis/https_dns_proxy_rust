@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{RwLock, Semaphore, mpsc, broadcast};
 
 use std::time::{Duration, Instant};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::{VecDeque, HashMap};
 use std::sync::LazyLock;
 use bytes::Bytes;
@@ -38,6 +38,8 @@ pub struct Stats {
     pub errors: AtomicUsize,
     pub total_latency: AtomicUsize,
     pub latency_count: AtomicUsize,
+    /// When false, `add()` ignores increments (statistics updating is switched off).
+    pub enabled: AtomicBool,
 }
 
 struct LogMessage {
@@ -61,9 +63,11 @@ static LOG_SENDER: LazyLock<mpsc::UnboundedSender<LogMessage>> = LazyLock::new(|
     tx
 });
 
+// The native log worker is created once (LazyLock) and lives for the whole
+// process. It must never be shut down: it cannot be recreated, so stopping it
+// on stopProxy() would silently drop all logs after any stop/start cycle.
 enum NativeLog {
     Log { level: String, msg: String },
-    Shutdown,
 }
 
 static NATIVE_LOG_SENDER: LazyLock<mpsc::UnboundedSender<NativeLog>> = LazyLock::new(|| {
@@ -73,10 +77,7 @@ static NATIVE_LOG_SENDER: LazyLock<mpsc::UnboundedSender<NativeLog>> = LazyLock:
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             while let Some(log) = rx.recv().await {
-                let (level, msg) = match log {
-                    NativeLog::Shutdown => break,
-                    NativeLog::Log { level, msg } => (level, msg),
-                };
+                let NativeLog::Log { level, msg } = log;
 
                 // Emit to Android logcat first
                 match level.as_str() {
@@ -126,16 +127,15 @@ fn native_log(level: &str, msg: &str) {
     });
 }
 
-/// Flush and shut down the native log thread cleanly.
-/// Call this from stopProxy() to avoid leaking the thread.
-fn shutdown_native_log() {
-    let _ = NATIVE_LOG_SENDER.send(NativeLog::Shutdown);
-}
 
 
-
+// Process-wide stats, shared by every run_proxy instance. Like QUERY_LOGS this lives
+// for the whole process. It used to be replaced with a fresh Arc on every
+// startProxy(), so any instance still serving traffic after a restart kept
+// counting into an Arc that getStats() no longer read (logs showed activity,
+// every statistic read 0).
 #[cfg(feature = "jni")]
-static GLOBAL_STATS: LazyLock<std::sync::RwLock<Option<Arc<Stats>>>> = LazyLock::new(|| std::sync::RwLock::new(None));
+static GLOBAL_STATS: LazyLock<Arc<Stats>> = LazyLock::new(|| Arc::new(Stats::new()));
 #[cfg(feature = "jni")]
 static GLOBAL_CACHE: LazyLock<std::sync::RwLock<Option<DnsCache>>> = LazyLock::new(|| std::sync::RwLock::new(None));
 
@@ -147,7 +147,13 @@ static JVM: LazyLock<std::sync::RwLock<Option<JavaVM>>> = LazyLock::new(|| std::
 #[cfg(feature = "jni")]
 static PROXY_SERVICE_CLASS: LazyLock<std::sync::RwLock<Option<jni::objects::Global<jni::objects::JClass>>>> = LazyLock::new(|| std::sync::RwLock::new(None));
 
+/// When false, queries are no longer recorded in QUERY_LOGS (log capture switched off).
+static LOG_CAPTURE_ENABLED: AtomicBool = AtomicBool::new(true);
+
 fn add_query_log(domain: String, status: String) {
+    if !LOG_CAPTURE_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     let _ = LOG_SENDER.send(LogMessage { domain, status });
 }
 
@@ -163,6 +169,15 @@ impl Stats {
             errors: AtomicUsize::new(0),
             total_latency: AtomicUsize::new(0),
             latency_count: AtomicUsize::new(0),
+            enabled: AtomicBool::new(true),
+        }
+    }
+
+    /// Increment `counter` by `n` unless statistics updating is switched off.
+    #[inline]
+    pub fn add(&self, counter: &AtomicUsize, n: usize) {
+        if self.enabled.load(Ordering::Relaxed) {
+            counter.fetch_add(n, Ordering::Relaxed);
         }
     }
 }
@@ -503,7 +518,7 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                         let in_flight = in_flight.clone();
                         let exclude_suffixes = exclude_suffixes.clone();
                         tokio::spawn(async move {
-                            stats.queries_udp.fetch_add(1, Ordering::Relaxed);
+                            stats.add(&stats.queries_udp, 1);
                             if let Err(e) = handle_udp_query(socket, client, resolver_url, data, peer, stats, cache, in_flight, cache_ttl, exclude_suffixes).await {
                                 native_log("DEBUG", &format!("UDP error from {}: {:#}", peer, e));
                             }
@@ -537,7 +552,7 @@ pub async fn run_proxy(config: Config, stats: Arc<Stats>, mut shutdown_rx: tokio
                         let exclude_suffixes = exclude_suffixes.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            stats.queries_tcp.fetch_add(1, Ordering::Relaxed);
+                            stats.add(&stats.queries_tcp, 1);
                             if let Err(e) = handle_tcp_query(&mut stream, client, resolver_url, stats, cache, in_flight, cache_ttl, exclude_suffixes).await {
                                 native_log("DEBUG", &format!("TCP error from {}: {}", peer, e));
                             }
@@ -601,10 +616,12 @@ pub mod jni_api {
     static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().unwrap());
     static CANCELLATION_TOKEN: LazyLock<Mutex<Option<CancellationToken>>> = LazyLock::new(|| Mutex::new(None));
 
-    // Tracks whether run_proxy is actively running, so Kotlin can poll before
-    // restarting after a stopProxy() call (avoids port-already-in-use races).
-    static IS_PROXY_RUNNING: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
+    // Number of live run_proxy instances, so Kotlin can poll before restarting
+    // after a stopProxy() call (avoids port-already-in-use races). A counter
+    // instead of a bool: an old instance finishing late must not mark a newer
+    // one as "not running". It is incremented *before* the task is spawned so
+    // isProxyRunning() is already true when startProxy() returns.
+    static RUNNING_INSTANCES: AtomicUsize = AtomicUsize::new(0);
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_io_github_SafeDNS_ProxyService_initLogger<'local>(
@@ -704,18 +721,19 @@ pub mod jni_api {
         let cloned_token = token.clone();
         {
             let mut lock = CANCELLATION_TOKEN.lock().unwrap();
-            *lock = Some(token);
-        }
-
-        let stats = Arc::new(Stats::new());
-        {
-            let mut w = GLOBAL_STATS.write().unwrap();
-            *w = Some(stats.clone());
+            // Never orphan a previous instance: dropping a CancellationToken does
+            // NOT cancel it, so a second startProxy() without a stopProxy() in
+            // between used to leave the old run_proxy bound to the same port
+            // (SO_REUSEPORT) forever.
+            if let Some(old) = lock.replace(token) {
+                old.cancel();
+            }
         }
 
         let config_clone = config.clone();
-        let stats_clone = stats.clone();
+        let stats_clone = GLOBAL_STATS.clone();
 
+        RUNNING_INSTANCES.fetch_add(1, Ordering::SeqCst);
         RUNTIME.spawn(async move {
             let (tx, rx) = tokio::sync::oneshot::channel();
 
@@ -724,11 +742,10 @@ pub mod jni_api {
                 let _ = tx.send(());
             });
 
-            IS_PROXY_RUNNING.store(true, Ordering::SeqCst);
             if let Err(e) = run_proxy(config_clone, stats_clone, rx).await {
                 native_log("ERROR", &format!("Proxy error: {}", e));
             }
-            IS_PROXY_RUNNING.store(false, Ordering::SeqCst);
+            RUNNING_INSTANCES.fetch_sub(1, Ordering::SeqCst);
         });
 
         Ok(0)
@@ -741,7 +758,7 @@ pub mod jni_api {
         _class: JClass<'local>,
     ) -> jni::sys::jintArray {
         unowned_env.with_env(|env| -> Result<jni::sys::jintArray, jni::errors::Error> {
-        let stats_opt = GLOBAL_STATS.read().unwrap().clone();
+        let stats = GLOBAL_STATS.clone();
 
         let cache_count = GLOBAL_CACHE.read().unwrap()
             .as_ref()
@@ -749,7 +766,7 @@ pub mod jni_api {
             .unwrap_or(0);
 
         let mut values = [0i32; 10];
-        if let Some(stats) = stats_opt {
+        {
             let udp    = stats.queries_udp.load(Ordering::Relaxed);
             let tcp    = stats.queries_tcp.load(Ordering::Relaxed);
             let hits   = stats.cache_hits.load(Ordering::Relaxed);
@@ -783,7 +800,8 @@ pub mod jni_api {
         mut _env: jni::EnvUnowned<'local>,
         _class: JClass<'local>,
     ) {
-        if let Some(stats) = GLOBAL_STATS.read().unwrap().clone() {
+        {
+            let stats = GLOBAL_STATS.clone();
             stats.queries_udp.store(0, Ordering::Relaxed);
             stats.queries_tcp.store(0, Ordering::Relaxed);
             stats.queries_https.store(0, Ordering::Relaxed);
@@ -845,6 +863,26 @@ pub mod jni_api {
         logs.clear();
     }
 
+    /// Switch log capture on/off (Network Activity screen).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_io_github_SafeDNS_ProxyService_nativeSetLogCapture<'local>(
+        mut _env: jni::EnvUnowned<'local>,
+        _class: JClass<'local>,
+        enabled: jboolean,
+    ) {
+        LOG_CAPTURE_ENABLED.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Switch statistics updating on/off (Traffic Statistics screen).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_io_github_SafeDNS_ProxyService_nativeSetStatsCapture<'local>(
+        mut _env: jni::EnvUnowned<'local>,
+        _class: JClass<'local>,
+        enabled: jboolean,
+    ) {
+        GLOBAL_STATS.enabled.store(enabled, Ordering::Relaxed);
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_io_github_SafeDNS_ProxyService_stopProxy<'local>(
         mut _env: jni::EnvUnowned<'local>,
@@ -854,7 +892,6 @@ pub mod jni_api {
         if let Some(token) = lock.take() {
             token.cancel();
         }
-        shutdown_native_log();
     }
 
     /// Returns true if run_proxy is still executing (i.e. not yet fully shut down).
@@ -871,7 +908,7 @@ pub mod jni_api {
         mut _env: jni::EnvUnowned<'local>,
         _class: JClass<'local>,
     ) -> jboolean {
-        IS_PROXY_RUNNING.load(Ordering::SeqCst) as jboolean
+        (RUNNING_INSTANCES.load(Ordering::SeqCst) > 0) as jboolean
     }
 
     #[unsafe(no_mangle)]
@@ -1016,7 +1053,7 @@ async fn handle_udp_query(
             Ok(())
         }
         Err(e) => {
-            stats.errors.fetch_add(1, Ordering::Relaxed);
+            stats.add(&stats.errors, 1);
             native_log("DEBUG", &format!("UDP error from {}: {:#}", peer, e));
             Err(e)
         }
@@ -1053,7 +1090,7 @@ async fn handle_tcp_query(
             Ok(())
         }
         Err(e) => {
-            stats.errors.fetch_add(1, Ordering::Relaxed);
+            stats.add(&stats.errors, 1);
             Err(e)
         }
     }
@@ -1206,7 +1243,7 @@ async fn forward_to_doh(
     let original_id = [data[0], data[1]];
     let (domain, cache_key) = extract_dns_info(&data);
     if domain == "unknown" {
-        stats.malformed.fetch_add(1, Ordering::Relaxed);
+        stats.add(&stats.malformed, 1);
     }
 
     // Suffix-based exclusion: skip caching for any domain whose lowercase
@@ -1228,12 +1265,12 @@ async fn forward_to_doh(
             // and is forced to ask the proxy again next time (proxy serves
             // from its own cache instantly, so latency stays near zero).
             zero_out_ttls(&mut resp);
-            stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+            stats.add(&stats.cache_hits, 1);
             native_log("DEBUG", &format!("cache HIT: key={}", cache_key));
             add_query_log(domain, "OK (Cache)".into());
             return Ok(Bytes::from(resp));
         } else {
-            stats.cache_misses.fetch_add(1, Ordering::Relaxed);
+            stats.add(&stats.cache_misses, 1);
         }
     }
 
@@ -1254,7 +1291,7 @@ async fn forward_to_doh(
                             resp[1] = original_id[1];
                         }
                         zero_out_ttls(&mut resp);
-                        stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+                        stats.add(&stats.cache_hits, 1);
                         native_log("DEBUG", &format!("in-flight HIT: key={}", cache_key));
                         add_query_log(domain, "OK (Cache)".into());
                         return Ok(Bytes::from(resp));
@@ -1274,7 +1311,7 @@ async fn forward_to_doh(
     }
 
     // ── 3. Forward to DoH resolver ───────────────────────────────────────────
-    stats.queries_https.fetch_add(1, Ordering::Relaxed);
+    stats.add(&stats.queries_https, 1);
 
     // RFC 8484 §4.1 — transaction ID MUST be 0 in DoH requests.
     let mut request_data = data.to_vec();
@@ -1307,8 +1344,8 @@ async fn forward_to_doh(
                 let bytes = r.bytes().await?;
                 let latency = start.elapsed().as_millis() as usize;
                 LAST_LATENCY.store(latency, Ordering::Relaxed);
-                stats.total_latency.fetch_add(latency, Ordering::Relaxed);
-                stats.latency_count.fetch_add(1, Ordering::Relaxed);
+                stats.add(&stats.total_latency, latency);
+                stats.add(&stats.latency_count, 1);
                 add_query_log(domain.clone(), format!("OK ({}ms, v{:?}, att {})", latency, version, attempt + 1));
 
                 // ── 4. Insert into cache & broadcast to waiters ───────────────
