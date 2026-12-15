@@ -82,7 +82,7 @@ private suspend fun checkForUpdates(context: android.content.Context, uriHandler
                 val tagName = response.substringAfter("\"tag_name\":\"").substringBefore("\"")
                 
                 withContext(Dispatchers.Main) {
-                    if (tagName != currentVersion && tagName.startsWith("v")) {
+                    if (tagName.startsWith("v") && isNewerVersion(tagName, currentVersion)) {
                         val msg = context.getString(R.string.update_available, tagName)
                         android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
                         uriHandler.openUri("https://github.com/sms1sis/https_dns_proxy_rust/releases/latest")
@@ -90,6 +90,11 @@ private suspend fun checkForUpdates(context: android.content.Context, uriHandler
                         val msg = context.getString(R.string.latest_version)
                         android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                     }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    val msg = context.getString(R.string.update_check_failed)
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
         } catch (e: Exception) {
@@ -99,4 +104,23 @@ private suspend fun checkForUpdates(context: android.content.Context, uriHandler
             }
         }
     }
+}
+
+/** "v0.5.0", "0.5.0-beta" -> [0, 5, 0]; null if it is not a dotted numeric version. */
+private fun parseVersion(v: String): List<Int>? {
+    val core = v.trim().removePrefix("v").removePrefix("V").substringBefore('-').substringBefore('+')
+    if (core.isEmpty()) return null
+    return core.split('.').map { it.toIntOrNull() ?: return null }
+}
+
+/** True only if [remote] is strictly newer than [current] (an older release is not an update). */
+private fun isNewerVersion(remote: String, current: String): Boolean {
+    val r = parseVersion(remote) ?: return false
+    val c = parseVersion(current) ?: return false
+    for (i in 0 until maxOf(r.size, c.size)) {
+        val a = r.getOrElse(i) { 0 }
+        val b = c.getOrElse(i) { 0 }
+        if (a != b) return a > b
+    }
+    return false
 }
