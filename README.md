@@ -9,6 +9,18 @@ SafeDNS is a lightweight, asynchronous DNS-over-HTTPS (DoH) proxy written in Rus
 
 The core is a memory-safe Rust implementation of the original C-based [https-dns-proxy](https://github.com/aarond10/https_dns_proxy), fully compliant with [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484). It runs inside the app as a native library (`libhttps_dns_proxy_rust.so`) and is controlled from a Jetpack Compose UI through JNI.
 
+## Screenshots (Dark theme)
+
+<br/>
+<p align="center">
+  <img src="screenshots/ss1.png" width="150" />
+  <img src="screenshots/ss2.png" width="150" />
+  <img src="screenshots/ss3.png" width="150" />
+  <img src="screenshots/ss4.png" width="150" />
+  <img src="screenshots/ss5.png" width="150" />
+</p>
+<br/>
+
 ## 📑 Table of Contents
 
 - [How It Works](#-how-it-works)
@@ -21,18 +33,6 @@ The core is a memory-safe Rust implementation of the original C-based [https-dns
 - [Tech Stack](#-tech-stack)
 - [Documentation](#-documentation)
 - [License & Credits](#-license--credits)
-
-## Screenshots (Dark theme)
-
-<br/>
-<p align="center">
-  <img src="screenshots/ss1.png" width="150" />
-  <img src="screenshots/ss2.png" width="150" />
-  <img src="screenshots/ss3.png" width="150" />
-  <img src="screenshots/ss4.png" width="150" />
-  <img src="screenshots/ss5.png" width="150" />
-</p>
-<br/>
 
 
 ## 🔍 How It Works
