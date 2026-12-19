@@ -22,6 +22,19 @@ The core is a memory-safe Rust implementation of the original C-based [https-dns
 - [Documentation](#-documentation)
 - [License & Credits](#-license--credits)
 
+## Screenshots (Dark theme)
+
+<br/>
+<p align="center">
+  <img src="screenshots/ss1.png" width="150" />
+  <img src="screenshots/ss2.png" width="150" />
+  <img src="screenshots/ss3.png" width="150" />
+  <img src="screenshots/ss4.png" width="150" />
+  <img src="screenshots/ss5.png" width="150" />
+</p>
+<br/>
+
+
 ## 🔍 How It Works
 
 ```
